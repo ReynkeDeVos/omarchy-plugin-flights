@@ -141,6 +141,7 @@ ShellRoot {
       var view = harness.setupView(index)
       return JSON.stringify({
         opened: widget.opened, setupShown: widget.setupShown, editing: widget.editingTrip,
+        countdown: widget.countdownValue(), tooltip: widget.tooltipText(),
         loading: widget.loading, legs: widget.report.legs.length, stage: widget.report.journey.stage || "",
         lastError: widget.lastError, items: harness.descendants(widget).length, focus: harness.describeFocus(index),
         focusText: harness.focusedText(index),
@@ -454,6 +455,32 @@ class SetupTests(ShellTest):
         # Kept in departure order, whatever order they were added in.
         self.assertEqual(state["saved"], {"id": MODULE, "legs": f"{A},{B}", "homeTimezone": "Europe/Berlin", "leaveLeadMinutes": 45})
         self.assertEqual((state["setupShown"], state["focus"]), (False, "PanelKeyCatcher"))
+
+    def test_a_flight_without_times_yet_keeps_its_place_and_shows_no_countdown(self):
+        # Only the first flight is published; it leaves late in the evening, already the next day in UTC.
+        outbound, onward = "LH1001@2026-12-27", "LH3003@2026-12-28"
+        back = ["LH2002@2027-01-10", "LH4004@2027-01-10", "LH5005@2027-01-10"]
+        self.feeds.flight(outbound, flight("FRA", "MUC", "2026-12-28T01:00", "2026-12-28T02:00"))
+        self.feeds.flight(onward, {})
+        for key in back:
+            self.feeds.flight(key, {})
+        shell = self.start(legs="", now=at("2026-12-26T06:00"))
+        shell.call("open", 0)
+        shell.wait(lambda: shell.state()["focus"] == "field:Flight, e.g. LH400", what="the setup")
+        for count, key in enumerate((*back, outbound, onward), 1):
+            shell.call("type", 0, 0, key.split("@")[0])
+            shell.call("type", 0, 1, key.split("@")[1])
+            shell.call("setup", 0, "add")
+            shell.wait(lambda: shell.state()["setupLegs"] == count, what=f"{key} on the list")
+        shell.call("setup", 0, "next")
+        shell.call("setup", 0, "save")
+        self.assertEqual(shell.state()["saved"]["legs"], ",".join([outbound, onward, *back]))
+
+        unpublished = self.start(legs=back[0], now=at("2026-12-26T06:00"))
+        self.reported(unpublished)
+        state = unpublished.state()
+        self.assertEqual(state["countdown"], "—")
+        self.assertNotIn("Departs in", state["tooltip"])
 
     def test_editing_the_trip_and_closing_drops_the_edit(self):
         shell = self.start()

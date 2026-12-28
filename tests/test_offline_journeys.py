@@ -565,6 +565,19 @@ class LookupTests(OfflineBackendTest):
         self.assertEqual(missing.json["error"], "HTTP Error 404: Not Found")
         self.assertEqual(missing.files, {})
 
+    def test_lookup_tells_an_unknown_flight_from_one_too_far_ahead(self):
+        self.feeds.flight("LH9999@2026-12-23", {})  # FlightStats sends the same empty record for both
+        def look_up(now: str) -> dict:
+            return self.run_backends("--lookup", "LH9999@2026-12-23", now=at(now)).json
+
+        self.assertEqual(look_up("2026-12-21T23:59")["phase"], "scheduled")
+        for now in ("2026-12-22T00:00", "2026-12-27T12:00"):
+            self.assertEqual((look_up(now)["phase"], look_up(now)["error"]), ("unknown", "no such flight on that day"))
+        # The record kept from the first look must not let it in while FlightStats is down.
+        self.feeds.flight("LH9999@2026-12-23", {}, status=503)
+        down = look_up("2026-12-22T00:01")
+        self.assertEqual((down["phase"], down["error"]), ("unknown", "HTTP Error 503: Service Unavailable"))
+
 
 class FeedFailureTests(OfflineBackendTest):
     def test_falls_back_to_the_last_schedule_with_live_data(self):

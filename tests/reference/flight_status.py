@@ -659,6 +659,8 @@ def main(arguments: list[str] | None = None) -> int:
     if options.lookup is not None:
         found = parse_leg_specs(options.lookup)[:1]
         leg = fetch_leg(found[0], now, zone) if found else {"phase": "unknown", "error": "Use a flight number and date like LH400@2026-12-23"}
+        if found and leg["departure"].get("epochMs") is None and (dt.date.fromisoformat(found[0]["date"]) - now.date()).days <= 1:
+            leg = fallback_record(found[0], leg["error"] or "no such flight on that day")
         print(json.dumps(leg, separators=(",", ":")))
         return 0
 

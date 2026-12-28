@@ -441,6 +441,11 @@ pub fn is_settled(spec: &LegSpec, flight: &Value, fetched: Timestamp, now: Times
         && (0.0..UNPUBLISHED_RECHECK_MINUTES).contains(&minutes_between(fetched, now))
 }
 
+/// Whether FlightStats has had every flight of that day, wherever on Earth it is still that day.
+pub fn is_published(spec: &LegSpec, now: Timestamp) -> bool {
+    (spec.date - now.to_zoned(TimeZone::UTC).date()).get_days() <= 1
+}
+
 fn airport_payload(
     airport: &Value,
     schedule_time: Option<Timestamp>,
