@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons  // from Qt 6.12 on, a bare Color is Qt's own type
 import qs.Ui
 
 // Trip setup in two steps: the flights, then the time it takes to get to the
@@ -15,9 +16,9 @@ ColumnLayout {
 
   property string backendPath: ""
   property string homeTimezone: ""
-  property color foreground: Color.foreground
+  property color foreground: Commons.Color.foreground
   property color dim: Qt.darker(foreground, 1.5)
-  property color urgent: Color.urgent
+  property color urgent: Commons.Color.urgent
   property string fontFamily: Style.font.family
   property bool canCancel: false
 
@@ -176,7 +177,7 @@ ColumnLayout {
       Text {
         textFormat: Text.PlainText
         text: root.step === 1 ? "\uf072" : "\uf1b9"
-        color: Color.accent
+        color: Commons.Color.accent
         font.family: root.fontFamily
         font.pixelSize: Style.font.display
       }
