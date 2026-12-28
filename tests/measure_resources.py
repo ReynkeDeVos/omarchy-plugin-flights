@@ -3,9 +3,7 @@
     python3 -B tests/measure_resources.py main=/tmp/flights-main final=.
 
 Each name=folder is a plugin tree; for an older commit use
-`git archive <commit> | tar -x -C <folder>`. A Python backend in
-bin/flight_status.py is swapped for a wrapper that reads the same test clock
-and feed address as the Rust one (the folder is changed in place).
+`git archive <commit> | tar -x -C <folder>`.
 
 Per tree it measures one backend run (peak RSS, CPU, wall time; cold and
 warm cache) and a private offscreen Quickshell (see test_shell_widgets) with
@@ -15,7 +13,6 @@ runs over a fixed window, and how long opening the panel takes.
 
 import json
 import os
-import shutil
 import statistics
 import subprocess
 import sys
@@ -24,12 +21,12 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_offline_journeys import A, B, BOOTSTRAP, C, D, FOUR_LEGS, Feeds, at, flight, ms  # noqa: E402
+from test_offline_journeys import A, B, C, D, FOUR_LEGS, Feeds, at, flight, ms  # noqa: E402
 from test_shell_widgets import Shell  # noqa: E402
 
 NOW = at("2026-12-23T12:00")
 # Linux keeps the forking parent's RSS in the child's ru_maxrss across exec, so
-# helpers start from this small launcher instead of the Python driver.
+# helpers start from this small launcher instead of this Python script.
 LAUNCHER = r"""
 #include <stdio.h>
 #include <sys/resource.h>
@@ -65,24 +62,6 @@ def feeds() -> Feeds:
     return stand_in
 
 
-def prepare(plugin: Path) -> list[str]:
-    """The backend command, after giving a Python backend the test clock and feed address."""
-    python = plugin / "bin" / "flight_status.py"
-    if python.exists() and "FLIGHTS_TEST_NOW_MS" not in python.read_text():
-        reference = plugin / "bin" / "reference"
-        reference.mkdir()
-        for name in ("flight_status.py", "adsb.py"):
-            shutil.move(plugin / "bin" / name, reference / name)
-        python.write_text(
-            "import os, sys\n"
-            "sys.argv.insert(1, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'reference'))\n"
-            f"exec(compile({BOOTSTRAP!r}, 'bootstrap', 'exec'))  # FLIGHTS_TEST_NOW_MS\n"
-        )
-    if python.exists():
-        return ["python3", str(python)]
-    return [str(plugin / "bin" / "flight-status")]
-
-
 def launcher(folder: Path) -> str:
     (folder / "rusage.c").write_text(LAUNCHER)
     subprocess.run(["cc", "-O2", "-o", str(folder / "rusage"), str(folder / "rusage.c")], check=True)
@@ -99,7 +78,7 @@ def measured(launch: str, arguments: list[str], env: dict) -> tuple[int, float, 
     return peak, (user + system) / 1000, wall
 
 
-def backend_runs(command: list[str], stand_in: Feeds, launch: str) -> dict:
+def backend_runs(backend: Path, stand_in: Feeds, launch: str) -> dict:
     samples: dict[str, list[tuple[int, float, float]]] = {"cold": [], "warm": [], "baseline /bin/true": []}
     for _ in range(10):
         samples["baseline /bin/true"].append(measured(launch, ["/bin/true"], {}))
@@ -111,7 +90,7 @@ def backend_runs(command: list[str], stand_in: Feeds, launch: str) -> dict:
                     "XDG_STATE_HOME": f"{folder}/state", "XDG_CACHE_HOME": f"{folder}/cache",
                     "FLIGHTS_TEST_ORIGIN": stand_in.origin, "FLIGHTS_TEST_NOW_MS": str(ms(NOW)),
                 }
-                arguments = [*command, "--legs", FOUR_LEGS, "--home-timezone", "Europe/Berlin"]
+                arguments = [str(backend), "--legs", FOUR_LEGS, "--home-timezone", "Europe/Berlin"]
                 if kind == "warm":
                     subprocess.run(arguments, env=env, stdout=subprocess.DEVNULL, check=True)
                 samples[kind].append(measured(launch, arguments, env))
@@ -214,10 +193,9 @@ def main(arguments: list[str]) -> int:
     launch = launcher(Path(tools.name))
     for name, folder in trees.items():
         plugin = Path(folder).resolve()
-        command = prepare(plugin)
         stand_in = feeds()
         try:
-            results[name] = {"backend": backend_runs(command, stand_in, launch)}
+            results[name] = {"backend": backend_runs(plugin / "bin" / "flight-status", stand_in, launch)}
             results[name]["shell_0_widgets"] = shell_memory(plugin, stand_in, 0)
             for widgets in (1, 3):
                 results[name][f"shell_{widgets}_widgets"] = {

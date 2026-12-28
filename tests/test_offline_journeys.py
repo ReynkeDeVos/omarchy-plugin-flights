@@ -10,45 +10,15 @@ import http.server
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import threading
 import unittest
-import urllib.parse
 from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PYTHON_BACKEND = ROOT / "tests" / "reference"  # the last Python backend, kept to compare against
+BACKEND = ROOT / "bin" / "flight-status"
 HOME = "Europe/Berlin"
-
-# Runs the Python backend with the test clock and every request sent to the stand-in.
-BOOTSTRAP = r"""
-import datetime as dt, os, sys, urllib.parse, urllib.request
-sys.path.insert(0, sys.argv.pop(1))
-import flight_status
-now = dt.datetime.fromtimestamp(int(os.environ["FLIGHTS_TEST_NOW_MS"]) / 1000, dt.timezone.utc)
-flight_status.utc_now = lambda: now
-real_urlopen = urllib.request.urlopen
-def urlopen(request, *args, **kwargs):
-    parts = urllib.parse.urlsplit(request.full_url)
-    request.full_url = os.environ["FLIGHTS_TEST_ORIGIN"] + urllib.parse.urlunsplit(("", "", parts.path, parts.query, ""))
-    return real_urlopen(request, *args, **kwargs)
-urllib.request.urlopen = urlopen
-sys.exit(flight_status.main(sys.argv[1:]))
-"""
-
-
-RUST_BACKEND = ROOT / "bin" / "flight-status"
-
-
-def backends() -> dict[str, list[str]]:
-    """The Python reference and the shipped Rust binary; every step must agree."""
-    return {
-        "python": [sys.executable, "-I", "-B", "-c", BOOTSTRAP, str(PYTHON_BACKEND)],
-        "rust": [str(RUST_BACKEND)],
-    }
-
 
 def at(text: str) -> dt.datetime:
     return dt.datetime.fromisoformat(text).replace(tzinfo=dt.UTC)
@@ -142,11 +112,16 @@ def flightstats_path(key: str) -> str:
     return f"/v2/flight-tracker/{code[:2]}/{code[2:]}?year={year}&month={month}&date={day}"
 
 
+def etag_of(body: bytes) -> str:
+    return f'"{hashlib.sha1(body).hexdigest()}"'
+
+
 class Feeds:
     """The three public feeds, answered from a dict of path -> (status, body)."""
 
     def __init__(self):
         self.routes: dict[str, tuple[int, bytes]] = {}
+        self.records: dict[str, dict | None] = {}  # the FlightStats records behind the pages, by leg
         self.requests: list[str] = []
         self.unchanged = 0  # answers without a body
         feeds = self
@@ -155,7 +130,7 @@ class Feeds:
             def do_GET(self):
                 feeds.requests.append(self.path)
                 status, body = feeds.routes.get(self.path, (404, b'{"error":"not found"}'))
-                etag = f'"{hashlib.sha1(body).hexdigest()}"'
+                etag = etag_of(body)
                 if status == 200 and self.headers.get("If-None-Match") == etag:
                     feeds.unchanged += 1
                     self.send_response(304)
@@ -177,6 +152,7 @@ class Feeds:
         self.origin = f"http://127.0.0.1:{self.server.server_address[1]}"
 
     def flight(self, key: str, record: dict | None, status: int = 200):
+        self.records[key] = record
         self.routes[flightstats_path(key)] = (status, page(record))
 
     def aircraft(self, callsign: str, **fields):
@@ -209,20 +185,6 @@ def read_tree(root: Path) -> dict[str, object]:
     return files
 
 
-def without_error_text(value):
-    """The same JSON with every error message blanked, for failures whose wording comes from a JSON decoder."""
-    if isinstance(value, dict):
-        return {
-            key: "<error>" if key == "error" and isinstance(item, str)
-            else [line.split(":")[0] + ": <error>" for line in item] if key == "errors"
-            else without_error_text(item)
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [without_error_text(item) for item in value]
-    return value
-
-
 def typed(value):
     """JSON with its types spelled out, so 1, 1.0, true and null never compare equal."""
     if isinstance(value, dict):
@@ -246,58 +208,44 @@ class Run:
 
 
 class OfflineBackendTest(unittest.TestCase):
-    """Runs each step on every backend in its own XDG tree and expects identical results."""
+    """Runs the shipped program step by step in its own XDG tree."""
 
     def setUp(self):
         self.feeds = Feeds()
         self.addCleanup(self.feeds.close)
-        self.roots: dict[str, Path] = {}
-        for name in backends():
-            folder = tempfile.TemporaryDirectory()
-            self.addCleanup(folder.cleanup)
-            self.roots[name] = Path(folder.name)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.announced: dict[str, tuple[str, str, str]] = {}  # title, body and urgency of every event so far
 
-    def environment(self, name: str, now: dt.datetime, **extra: str) -> dict[str, str]:
-        root = self.roots[name]
+    def environment(self, now: dt.datetime, **extra: str) -> dict[str, str]:
         return {
             "PATH": os.environ.get("PATH", "/usr/bin"),
-            "HOME": str(root / "home"),
-            "XDG_STATE_HOME": str(root / "state"),
-            "XDG_CACHE_HOME": str(root / "cache"),
+            "HOME": str(self.root / "home"),
+            "XDG_STATE_HOME": str(self.root / "state"),
+            "XDG_CACHE_HOME": str(self.root / "cache"),
             "TZ": "UTC",
             "FLIGHTS_TEST_NOW_MS": str(ms(now)),
             "FLIGHTS_TEST_ORIGIN": self.feeds.origin,
             **extra,
         }
 
-    def run_backends(
-        self, *args: str, now: dt.datetime, env: dict[str, str] | None = None, error_text: bool = True
-    ) -> Run:
-        runs = {}
-        for name, command in backends().items():
-            self.feeds.requests = []
-            completed = subprocess.run(
-                [*command, *args],
-                env=self.environment(name, now, **(env or {})),
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            runs[name] = Run(completed, self.roots[name], self.feeds.requests)
-        first_name, first = next(iter(runs.items()))
-        for name, other in runs.items():
-            context = f"{name} differs from {first_name} for {args} at {now}"
-            self.assertEqual(other.code, first.code, context)
-            output, expected = (other.json, first.json) if error_text else (
-                without_error_text(other.json), without_error_text(first.json)
-            )
-            self.assertEqual(typed(output), typed(expected), context)
-            self.assertEqual(typed(other.files), typed(first.files), context)
-            self.assertEqual(other.requests, first.requests, context)
-        return first
+    def run_backend(self, *args: str, now: dt.datetime, env: dict[str, str] | None = None) -> Run:
+        self.feeds.requests = []
+        completed = subprocess.run(
+            [BACKEND, *args],
+            env=self.environment(now, **(env or {})),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        run = Run(completed, self.root, self.feeds.requests)
+        for event in (run.json or {}).get("events", []):
+            self.announced[event["key"]] = (event["title"], event["body"], event["urgency"])
+        return run
 
     def trip(self, legs: str, now: dt.datetime, *extra: str) -> Run:
-        run = self.run_backends("--legs", legs, "--home-timezone", HOME, "--leave-lead-minutes", "60", *extra, now=now)
+        run = self.run_backend("--legs", legs, "--home-timezone", HOME, "--leave-lead-minutes", "60", *extra, now=now)
         self.assertEqual(run.code, 0, run.stderr)
         return run
 
@@ -342,7 +290,9 @@ class FourLegJourneyTests(OfflineBackendTest):
         gate = self.trip(FOUR_LEGS, at("2026-12-23T07:45"))
         self.assertEqual(gate.json["legs"][0]["phase"], "departing-soon")
         self.assertEqual(gate.event_keys, [f"{A}:gate:A12"])
-        self.assertEqual(gate.json["events"][0]["title"], "LH1001 gate is A12")
+        self.assertEqual(
+            (gate.json["journey"]["nextEventKind"], gate.json["journey"]["nextEventMinutes"]), ("departure", 15)
+        )
 
         # Airborne with a live ADS-B position.
         self.feeds.flight(A, flight(
@@ -355,7 +305,6 @@ class FourLegJourneyTests(OfflineBackendTest):
         first = airborne.json["legs"][0]
         self.assertEqual((first["phase"], first["aircraft"]["hex"]), ("arriving", "3c6444"))
         self.assertEqual(airborne.event_keys, [f"{A}:departed", f"{A}:arrival:60"])
-        self.assertEqual(airborne.json["events"][0]["body"], "Now heading to Munich · 10:05 at home")
         self.assertEqual(airborne.json["journey"]["stage"], "en-route")
 
         # First transfer.
@@ -369,7 +318,9 @@ class FourLegJourneyTests(OfflineBackendTest):
             ("connection", 1, "Transfer in Munich"),
         )
         self.assertEqual(munich.event_keys, [f"{A}:landed", "journey:connection:1"])
-        self.assertEqual(munich.json["events"][1]["body"], "Transfer: next flight to Dubai is now active")
+        self.assertEqual(
+            (munich.json["journey"]["nextEventKind"], munich.json["journey"]["nextEventMinutes"]), ("departure", 80)
+        )
 
         # Second leg in the air; adsbdb has no route, so the live callsign alone finds it.
         self.feeds.flight(B, flight(
@@ -379,7 +330,8 @@ class FourLegJourneyTests(OfflineBackendTest):
         self.feeds.aircraft("DLH2002", hex="3c4b2a", lat=40.1, lon=30.2, alt_baro=37000, baro_rate=0)
         second = self.trip(FOUR_LEGS, at("2026-12-23T11:00"))
         self.assertEqual(second.event_keys, [f"{B}:departed"])
-        self.assertEqual(second.json["legs"][1]["phase"], "airborne")
+        leg = second.json["legs"][1]
+        self.assertEqual((leg["phase"], leg["aircraft"]["hex"]), ("airborne", "3c4b2a"))
 
         # Late into Dubai: the delay and the tight transfer are announced once.
         self.feeds.flight(B, flight(
@@ -401,13 +353,16 @@ class FourLegJourneyTests(OfflineBackendTest):
         ))
         dubai = self.trip(FOUR_LEGS, at("2026-12-23T17:25"))
         self.assertEqual(dubai.event_keys, [f"{B}:landed", "journey:connection:2"])
-        self.assertEqual(dubai.json["events"][1]["title"], "Landed in Dubai")
 
         self.feeds.flight(C, flight(
             "DXB", "BKK", "2026-12-23T18:00", "2026-12-24T00:00", est_departure="2026-12-23T18:05",
             est_arrival="2026-12-24T00:00", departed=True, callsign="UAE3003",
         ))
-        self.assertEqual(self.trip(FOUR_LEGS, at("2026-12-23T18:30")).event_keys, [f"{C}:departed"])
+        gulf = self.trip(FOUR_LEGS, at("2026-12-23T18:30"))
+        self.assertEqual(gulf.event_keys, [f"{C}:departed"])
+        self.assertEqual(gulf.json["legs"][2]["phase"], "airborne")
+        self.assertEqual(gulf.requests["/v2/callsign/UAE3003"], 1)  # adsbdb and FlightStats name the same callsign
+        self.assertEqual(gulf.json["legs"][2]["progress"]["percent"], 7.0)  # 25 of 355 minutes, no ADS-B position
 
         # Third transfer, past midnight.
         self.feeds.flight(C, flight(
@@ -416,7 +371,6 @@ class FourLegJourneyTests(OfflineBackendTest):
         ))
         bangkok = self.trip(FOUR_LEGS, at("2026-12-24T00:10"))
         self.assertEqual(bangkok.event_keys, [f"{C}:landed", "journey:connection:3"])
-        self.assertEqual(bangkok.json["events"][1]["body"], "Transfer: next flight to Tokyo is now active")
         self.assertEqual(bangkok.json["journey"]["connectionMinutes"], 115)
 
         # The last landing slips by ten minutes, so the leave time moves with it.
@@ -425,13 +379,14 @@ class FourLegJourneyTests(OfflineBackendTest):
             est_arrival="2026-12-24T08:10", departed=True, arrival_delay=10, callsign="THA4004", altitude=39000,
         ))
         final = self.trip(FOUR_LEGS, at("2026-12-24T02:30"))
-        self.assertEqual(final.event_keys, [f"{D}:departed", "pickup:moved:" + str(ms(at("2026-12-24T07:10")) // 60_000)])
-        self.assertEqual(final.json["events"][1]["title"], "Leave later: by 08:10")
+        moved = "pickup:moved:" + str(ms(at("2026-12-24T07:10")) // 60_000)
+        self.assertEqual(final.event_keys, [f"{D}:departed", moved])
 
-        self.assertEqual(self.trip(FOUR_LEGS, at("2026-12-24T06:56")).event_keys, ["pickup:15"])
+        reminder = self.trip(FOUR_LEGS, at("2026-12-24T06:56"))
+        leg = reminder.json["legs"][3]
+        self.assertEqual((reminder.event_keys, leg["phase"], leg["error"]), (["pickup:15"], "airborne", None))
         now = self.trip(FOUR_LEGS, at("2026-12-24T07:12"))
         self.assertEqual(now.event_keys, [f"{D}:arrival:60", "pickup:now"])
-        self.assertEqual(now.json["events"][1]["body"], "Landing 09:10 at HND · T3")
 
         self.feeds.flight(D, flight(
             "BKK", "HND", "2026-12-24T02:00", "2026-12-24T08:00", est_departure="2026-12-24T02:10",
@@ -439,8 +394,30 @@ class FourLegJourneyTests(OfflineBackendTest):
         ))
         home = self.trip(FOUR_LEGS, at("2026-12-24T08:15"))
         self.assertEqual(home.event_keys, [f"{D}:landed", "journey:complete"])
-        self.assertEqual(home.json["events"][1]["body"], "Arrived in Tokyo · belt 7")
         self.assertTrue(home.json["pickup"]["done"])
+        self.assertEqual(self.announced, {
+            f"{A}:gate:A12": ("LH1001 gate is A12", "Terminal 1", "normal"),
+            f"{A}:departed": ("LH1001 is airborne", "Now heading to Munich · 10:05 at home", "normal"),
+            f"{A}:arrival:60": ("LH1001 is nearing Munich", "About 60 minutes to landing · 10:05 at home", "normal"),
+            f"{A}:landed": ("LH1001 has landed", "Arrived in Munich", "critical"),
+            "journey:connection:1": ("Landed in Munich", "Transfer: next flight to Dubai is now active", "critical"),
+            f"{B}:departed": ("LH2002 is airborne", "Now heading to Dubai · 17:40 at home", "normal"),
+            f"{B}:arrival:60": ("LH2002 is nearing Dubai", "About 60 minutes to landing · 18:20 at home", "normal"),
+            f"{B}:delay:1": ("LH2002 is delayed", "Current delay: about 50 minutes", "critical"),
+            "journey:tight-connection:2": ("Tight connection in Dubai", "Only about 40 minutes to transfer", "critical"),
+            f"{B}:landed": ("LH2002 has landed", "Arrived in Dubai", "critical"),
+            "journey:connection:2": ("Landed in Dubai", "Transfer: next flight to Bangkok is now active", "critical"),
+            f"{C}:departed": ("EK3003 is airborne", "Now heading to Bangkok · 01:00 at home", "normal"),
+            f"{C}:landed": ("EK3003 has landed", "Arrived in Bangkok", "critical"),
+            "journey:connection:3": ("Landed in Bangkok", "Transfer: next flight to Tokyo is now active", "critical"),
+            f"{D}:departed": ("TG4004 is airborne", "Now heading to Tokyo · 09:10 at home", "normal"),
+            moved: ("Leave later: by 08:10", "Landing now expected 09:10", "normal"),
+            "pickup:15": ("Leave in 14 min", "Leave by 08:10 · landing 09:10", "normal"),
+            f"{D}:arrival:60": ("TG4004 is nearing Tokyo", "About 60 minutes to landing · 09:10 at home", "normal"),
+            "pickup:now": ("Time to leave", "Landing 09:10 at HND · T3", "critical"),
+            f"{D}:landed": ("TG4004 has landed", "Arrived in Tokyo", "critical"),
+            "journey:complete": ("Journey complete", "Arrived in Tokyo · belt 7", "critical"),
+        })
         state = home.files["state/omarchy-flights/state.json"]
         self.assertEqual(state["trip"], FOUR_LEGS)
         self.assertEqual(state["fired"], sorted(state["fired"]))
@@ -469,22 +446,63 @@ class FourLegJourneyTests(OfflineBackendTest):
         self.feeds.flight(A, flight(
             "FRA", "MUC", "2026-12-23T08:00", "2026-12-23T09:00", departed=True, landed=True,
         ))
-        for name, command in backends().items():
-            with self.subTest(backend=name):
-                env = self.environment(name, at("2026-12-23T09:10"))
-                processes = [
-                    subprocess.Popen(
-                        [*command, "--legs", FOUR_LEGS, "--home-timezone", HOME],
-                        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                    )
-                    for _ in range(3)
-                ]
-                keys = []
-                for process in processes:
-                    out, err = process.communicate(timeout=60)
-                    self.assertEqual(process.returncode, 0, err)
-                    keys += [item["key"] for item in json.loads(out)["events"]]
-                self.assertEqual(sorted(keys), sorted([f"{A}:landed", "journey:connection:1"]))
+        processes = [
+            subprocess.Popen(
+                [BACKEND, "--legs", FOUR_LEGS, "--home-timezone", HOME],
+                env=self.environment(at("2026-12-23T09:10")), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            for _ in range(3)
+        ]
+        keys = []
+        for process in processes:
+            out, err = process.communicate(timeout=60)
+            self.assertEqual(process.returncode, 0, err)
+            keys += [item["key"] for item in json.loads(out)["events"]]
+        self.assertEqual(sorted(keys), sorted([f"{A}:landed", "journey:connection:1"]))
+
+
+class WholeReportTests(OfflineBackendTest):
+    def test_one_complete_report_with_its_files_and_requests(self):
+        """Every field with its type, for a trip with a landed, a flying and two coming flights."""
+        self.feeds.flight(A, flight(
+            "FRA", "MUC", "2026-12-23T08:00", "2026-12-23T09:00", est_departure="2026-12-23T08:10",
+            est_arrival="2026-12-23T09:05", departed=True, landed=True, departure_delay=10, arrival_delay=5,
+            gate="A12", baggage="7", callsign="DLH1001",
+        ))
+        self.feeds.flight(B, flight("MUC", "DXB", "2026-12-23T10:30", "2026-12-23T16:30", gate="G7"))
+        self.feeds.flight(C, flight("DXB", "BKK", "2026-12-23T18:00", "2026-12-24T00:00"))
+        self.feeds.flight(D, flight("BKK", "HND", "2026-12-24T02:00", "2026-12-24T08:00", terminal=None))
+        before = self.trip(FOUR_LEGS, at("2026-12-23T10:00"))
+        self.assertEqual(
+            [leg["phase"] for leg in before.json["legs"]], ["landed", "departing-soon", "scheduled", "scheduled"]
+        )
+
+        self.feeds.flight(B, flight(
+            "MUC", "DXB", "2026-12-23T10:30", "2026-12-23T16:30", est_departure="2026-12-23T10:40",
+            est_arrival="2026-12-23T17:20", departed=True, departure_delay=10, arrival_delay=50, gate="G7",
+            callsign="DLH2002", altitude=37000,
+        ))
+        self.feeds.route("LH2002", "DLH2002", "MUC", "DXB")
+        self.feeds.aircraft("DLH2002", hex="3c4b2a", lat=40.1, lon=30.2, alt_baro=37000, baro_rate=0, gs=480)
+        now = at("2026-12-23T12:15")
+        run = self.trip(FOUR_LEGS, now)
+
+        cache, files = "cache/omarchy-flights/", dict(run.files)
+        for leg in run.json["legs"]:
+            name = leg["key"].replace("@", "-")
+            self.assertEqual(typed(files.pop(f"{cache}journey-{name}.json")), typed(leg))
+            sent = self.feeds.records[leg["key"]]
+            track = sent["positional"]["flexTrack"]
+            track["positions"] = track["positions"][-1:]  # of the flown path only the newest point is kept
+            etag = etag_of(self.feeds.routes[flightstats_path(leg["key"])][1])
+            self.assertEqual(
+                typed(files.pop(f"{cache}page-{name}.json")),
+                typed({"fetchedMs": ms(now), "etag": etag, "flight": sent}),
+            )
+        found = {"report": run.json, "otherFiles": files, "requests": dict(run.requests)}
+        expected = json.loads((ROOT / "tests" / "expected_report.json").read_text(encoding="utf-8"))
+        self.maxDiff = None
+        self.assertEqual(typed(found), typed(expected))
 
 
 class EarlyArrivalTests(OfflineBackendTest):
@@ -502,8 +520,10 @@ class EarlyArrivalTests(OfflineBackendTest):
         early = self.trip(A, at("2026-12-23T08:21"))
         leg = early.json["legs"][0]
         self.assertEqual((leg["earlyMinutes"], leg["early"]), (18, True))
-        self.assertEqual(early.event_keys, [f"{A}:early"])
-        self.assertEqual(early.json["events"][0]["body"], "Landing about 18 minutes ahead of schedule")
+        self.assertEqual(early.files["state/omarchy-flights/state.json"]["snapshot"]["legs"][A]["early"], 18)
+        self.assertEqual(self.announced, {
+            f"{A}:early": ("LH1001 is early", "Landing about 18 minutes ahead of schedule", "critical"),
+        })
         self.assertEqual(leg["progress"]["etaEpochMs"], ms(at("2026-12-23T09:00")))  # the countdown stays FlightStats'
         self.assertEqual(self.trip(A, at("2026-12-23T08:22")).event_keys, [])
 
@@ -523,11 +543,10 @@ class EarlyArrivalTests(OfflineBackendTest):
         ))
         self.feeds.route("LH1001", "DLH1001", "FRA", "MUC")
         self.feeds.aircraft("DLH1001", hex="3c6444", lat=49.2, lon=10.1, alt_baro=24000, gs=400)
-        for root in self.roots.values():
-            folder = root / "cache" / "omarchy-flights"
-            folder.mkdir(parents=True)
-            old = {"callsignIcao": "DLH1001", "origin": {"lat": 50.0333, "lon": 8.5706}, "destination": {"lat": 48.3538, "lon": 11.7861}}
-            (folder / "route-LH1001.json").write_text(json.dumps(old), encoding="utf-8")
+        folder = self.root / "cache" / "omarchy-flights"
+        folder.mkdir(parents=True)
+        old = {"callsignIcao": "DLH1001", "origin": {"lat": 50.0333, "lon": 8.5706}, "destination": {"lat": 48.3538, "lon": 11.7861}}
+        (folder / "route-LH1001.json").write_text(json.dumps(old), encoding="utf-8")
         run = self.trip(A, at("2026-12-23T08:21"))
         self.assertIn("/v0/callsign/LH1001", run.requests)
         self.assertTrue(run.json["legs"][0]["early"])
@@ -536,7 +555,7 @@ class EarlyArrivalTests(OfflineBackendTest):
 class LookupTests(OfflineBackendTest):
     def test_lookup_prints_one_leg_and_keeps_the_trip_state(self):
         self.feeds.flight(B, flight("MUC", "DXB", "2026-12-23T10:30", "2026-12-23T16:30", gate="G7"))
-        found = self.run_backends("--lookup", " lh 2002@2026-12-23, LH1@2026-12-24", "--home-timezone", HOME,
+        found = self.run_backend("--lookup", " lh 2002@2026-12-23, LH1@2026-12-24", "--home-timezone", HOME,
                                   now=at("2026-12-20T12:00"))
         self.assertEqual(found.code, 0)
         self.assertEqual((found.json["key"], found.json["route"], found.json["phase"]), (B, "MUC → DXB", "scheduled"))
@@ -549,26 +568,29 @@ class LookupTests(OfflineBackendTest):
         self.feeds.flight(A, flight("FRA", "MUC", "2026-12-23T08:00", "2026-12-23T09:00"))
         self.feeds.flight(B, flight("MUC", "DXB", "2026-12-23T10:30", "2026-12-23T16:30"))
         before = self.trip(A, at("2026-12-23T06:00")).files["state/omarchy-flights/state.json"]
-        after = self.run_backends("--lookup", B, now=at("2026-12-23T07:00")).files
+        after = self.run_backend("--lookup", B, now=at("2026-12-23T07:00")).files
         self.assertEqual(after["state/omarchy-flights/state.json"], before)
 
     def test_lookup_explains_what_it_cannot_find(self):
-        unreadable = self.run_backends("--lookup", "LH2002@2026-13-01", now=at("2026-12-20T12:00"))
+        unreadable = self.run_backend("--lookup", "LH2002@2026-13-01", now=at("2026-12-20T12:00"))
         self.assertEqual(
             (unreadable.code, unreadable.json),
             (0, {"phase": "unknown", "error": "Use a flight number and date like LH400@2026-12-23"}),
         )
         self.assertEqual(unreadable.requests, Counter())
 
-        missing = self.run_backends("--lookup", "XY999@2026-12-23", now=at("2026-12-20T12:00"))
-        self.assertEqual((missing.code, missing.json["phase"], missing.json["route"]), (0, "unknown", "—"))
-        self.assertEqual(missing.json["error"], "HTTP Error 404: Not Found")
+        missing = self.run_backend("--lookup", "XY999@2026-12-23", now=at("2026-12-20T12:00"))
+        self.assertEqual((missing.code, missing.json), (0, {
+            "key": "XY999@2026-12-23", "code": "XY999", "route": "—", "phase": "unknown",
+            "departure": {}, "arrival": {}, "progress": {}, "error": "HTTP Error 404: Not Found",
+            "url": "https://www.flightstats.com/v2/flight-tracker/XY/999?year=2026&month=12&date=23",
+        }))
         self.assertEqual(missing.files, {})
 
     def test_lookup_tells_an_unknown_flight_from_one_too_far_ahead(self):
         self.feeds.flight("LH9999@2026-12-23", {})  # FlightStats sends the same empty record for both
         def look_up(now: str) -> dict:
-            return self.run_backends("--lookup", "LH9999@2026-12-23", now=at(now)).json
+            return self.run_backend("--lookup", "LH9999@2026-12-23", now=at(now)).json
 
         self.assertEqual(look_up("2026-12-21T23:59")["phase"], "scheduled")
         for now in ("2026-12-22T00:00", "2026-12-27T12:00"):
@@ -595,7 +617,14 @@ class FeedFailureTests(OfflineBackendTest):
         leg = cached.json["legs"][0]
         self.assertEqual(leg["error"], "HTTP Error 503: Service Unavailable")
         self.assertEqual(leg["description"], "Showing the last schedule with live aircraft data when available")
-        self.assertEqual((leg["phase"], leg["progress"]["remainingMinutes"]), ("final-approach", 15))
+        self.assertEqual(leg["phase"], "final-approach")
+        self.assertEqual(leg["progress"], {  # 140 of 162 nautical miles
+            "etaEpochMs": ms(at("2026-12-23T09:05")), "remainingMinutes": 15, "percent": 86.8,
+        })
+        self.assertEqual(self.announced, {
+            f"{A}:arrival:30": ("LH1001 is nearing Munich", "About 30 minutes to landing · 10:05 at home", "normal"),
+            f"{A}:arrival:15": ("LH1001 is nearing Munich", "About 15 minutes to landing · 10:05 at home", "critical"),
+        })
         self.assertEqual(cached.json["errors"], [])
         # Route and pin come from the cache now: one adsb.lol call, no adsbdb call.
         self.assertEqual(sorted(cached.requests), ["/v2/callsign/DLH1001", flightstats_path(A)])
@@ -604,21 +633,21 @@ class FeedFailureTests(OfflineBackendTest):
         self.feeds.flight(A, None)
         self.feeds.routes[flightstats_path(B)] = (200, b"<html>no data</html>")
         self.feeds.routes[flightstats_path(C)] = (200, page(None, tail="")[:-1])
-        # Python's and Rust's JSON decoders word a broken page differently; everything else must match.
-        run = self.run_backends(
-            "--legs", ",".join([A, B, C]), "--home-timezone", HOME, now=at("2026-12-23T06:00"), error_text=False
-        )
+        run = self.trip(",".join([A, B, C]), at("2026-12-23T06:00"))
         self.assertEqual(
             run.json["errors"],
             [
                 "LH1001: the dated flight record was empty",
                 "LH2002: the dated flight record was not present",
-                f"EK3003: {run.json['legs'][2]['error']}",
+                "EK3003: EOF while parsing an object at line 1 column 63",
             ],
         )
         self.assertEqual([leg["phase"] for leg in run.json["legs"]], ["unknown"] * 3)
-        self.assertEqual(run.json["journey"]["stage"], "starting")
-        self.assertIsNone(run.json["pickup"]["landingEpochMs"])
+        self.assertEqual((run.json["journey"]["stage"], run.json["journey"]["label"]), ("starting", "Departing "))
+        self.assertEqual(run.json["pickup"], {
+            "airport": "", "terminal": None, "gate": None, "baggage": None, "done": False, "landingEpochMs": None,
+            "landingHomeTime": "", "leaveEpochMs": None, "leaveHomeTime": "", "leaveMinutes": None,
+        })
 
     def test_reads_the_record_when_more_script_follows_it(self):
         self.feeds.routes[flightstats_path(A)] = (
@@ -642,17 +671,16 @@ class SettledFlightTests(OfflineBackendTest):
         self.assertEqual((belt.json["pickup"]["baggage"], sum(belt.requests.values())), ("7", 1))
         settled = self.trip(A, at("2026-12-23T12:00"))
         self.assertEqual(sum(settled.requests.values()), 1)
+        self.assertEqual(self.announced, {})  # it had landed before it was first seen
 
         self.feeds.flight(A, {})  # what FlightStats sends from the fourth day on
-        for now in ("2026-12-23T12:01", "2026-12-30T12:00"):
+        for now, minutes, time in (("2026-12-23T12:01", -241, "09:00"), ("2026-12-30T12:00", -10320, "Wed 09:00")):
             later = self.trip(A, at(now))
             self.assertEqual(later.requests, Counter())
-            for part in ("journey", "pickup", "legs", "errors"):
-                self.assertEqual(typed(later.json[part]), typed(
-                    settled.json[part] if part != "pickup"
-                    else {**settled.json[part], "leaveMinutes": later.json[part]["leaveMinutes"],
-                          "leaveHomeTime": later.json[part]["leaveHomeTime"]}
-                ))
+            for part in ("journey", "legs", "errors"):
+                self.assertEqual(typed(later.json[part]), typed(settled.json[part]))
+            pickup = {**settled.json["pickup"], "leaveMinutes": minutes, "leaveHomeTime": time}
+            self.assertEqual(typed(later.json["pickup"]), typed(pickup))
 
     def test_a_finished_flight_outlives_its_page(self):
         # Last seen right after landing, then the computer was off until the page had gone.
@@ -660,20 +688,36 @@ class SettledFlightTests(OfflineBackendTest):
         self.trip(A, at("2026-12-23T09:10"))
         self.feeds.flight(A, {})
         back = self.trip(A, at("2026-12-29T09:00"))
-        self.assertEqual((back.json["journey"]["label"], sum(back.requests.values())), ("Arrived in Munich", 1))
+        self.assertEqual(sum(back.requests.values()), 1)
+        self.assertEqual(back.json["journey"], {
+            "stage": "complete", "activeLegIndex": 0, "label": "Arrived in Munich", "destination": "Munich", "via": "",
+            "connectionLegIndex": None, "connectionMinutes": None, "tightConnection": False,
+            "nextEventKind": "arrived", "nextEventMinutes": 0,
+        })
         self.assertEqual(self.trip(A, at("2026-12-29T09:01")).requests, Counter())
 
     def test_a_cancelled_flight_can_come_back_until_it_would_have_landed(self):
         self.feeds.flight(A, flight("FRA", "MUC", "2026-12-23T08:00", "2026-12-23T09:00", cancelled=True))
-        self.trip(A, at("2026-12-23T07:00"))
+        cancelled = self.trip(A, at("2026-12-23T07:00")).json
+        journey, leg = cancelled["journey"], cancelled["legs"][0]
+        self.assertTrue(cancelled["pickup"]["done"])
+        self.assertEqual((leg["phase"], leg["cancelled"], leg["alert"]), ("cancelled", True, True))
+        self.assertEqual(
+            (journey["stage"], journey["label"], journey["nextEventKind"], journey["nextEventMinutes"]),
+            ("disrupted", "Journey needs attention", "cancelled", None),
+        )
         self.feeds.flight(A, flight("FRA", "MUC", "2026-12-23T08:00", "2026-12-23T09:00"))
-        self.assertEqual(self.trip(A, at("2026-12-23T07:01")).json["journey"]["stage"], "starting")
+        back = self.trip(A, at("2026-12-23T07:01")).json
+        self.assertEqual(
+            (back["journey"]["stage"], back["journey"]["nextEventKind"], back["legs"][0]["phase"]),
+            ("starting", "departure", "boarding-soon"),
+        )
 
     def test_a_diverted_flight_stays_under_watch(self):
         record = self.landed()
         record["status"]["diverted"] = True
         self.feeds.flight(A, record)
-        self.trip(A, at("2026-12-23T13:00"))
+        self.assertTrue(self.trip(A, at("2026-12-23T13:00")).json["legs"][0]["alert"])
         self.assertEqual(sum(self.trip(A, at("2026-12-23T13:01")).requests.values()), 1)
 
     def test_a_flight_far_ahead_is_asked_for_once_an_hour(self):
@@ -681,6 +725,14 @@ class SettledFlightTests(OfflineBackendTest):
         first = self.trip(A, at("2026-12-19T06:00"))
         again = self.trip(A, at("2026-12-19T06:59"))
         self.assertEqual((sum(first.requests.values()), again.requests), (1, Counter()))
+        nothing = {
+            "code": "—", "city": "", "time": "—", "homeTime": "", "terminal": None, "gate": None, "baggage": None,
+            "epochMs": None, "scheduledEpochMs": None,
+        }
+        leg = first.json["legs"][0]
+        self.assertEqual((leg["departure"], leg["arrival"]), (nothing, nothing))
+        self.assertEqual((leg["phase"], leg["airline"], leg["description"]), ("scheduled", "", ""))
+        self.assertEqual((first.json["journey"]["label"], first.json["pickup"]["airport"]), ("Departing —", "—"))
         self.assertEqual(typed(again.json["legs"]), typed(first.json["legs"]))
         self.assertEqual(sum(self.trip(A, at("2026-12-19T07:00")).requests.values()), 1)
         # From three days ahead the flight can appear any minute.
@@ -701,17 +753,17 @@ class SettledFlightTests(OfflineBackendTest):
         self.trip(A, at("2026-12-23T08:20"))
         self.assertEqual(self.feeds.unchanged, 0)
         reused = self.trip(A, at("2026-12-23T08:50"))
-        self.assertEqual(self.feeds.unchanged, len(self.roots))
-        for root in self.roots.values():
-            (root / "cache" / "omarchy-flights" / "page-LH1001-2026-12-23.json").unlink()
+        self.assertEqual(self.feeds.unchanged, 1)
+        (self.root / "cache" / "omarchy-flights" / "page-LH1001-2026-12-23.json").unlink()
         downloaded = self.trip(A, at("2026-12-23T08:50"))
-        self.assertEqual(self.feeds.unchanged, len(self.roots))
+        self.assertEqual(self.feeds.unchanged, 1)
         self.assertEqual(typed(reused.json["legs"]), typed(downloaded.json["legs"]))
         self.assertEqual(typed(reused.files), typed(downloaded.files))
 
         self.feeds.flight(A, {**in_the_air, "flightNote": {"hasDepartedGate": True, "landed": True}})
         self.assertEqual(self.trip(A, at("2026-12-23T08:51")).json["legs"][0]["phase"], "landed")
-        self.assertEqual(self.feeds.unchanged, len(self.roots))
+        self.assertEqual(self.announced["journey:complete"], ("Journey complete", "Arrived in Munich", "critical"))
+        self.assertEqual(self.feeds.unchanged, 1)
 
     def test_a_flight_never_seen_landing_is_not_kept(self):
         self.feeds.flight(A, flight(
@@ -731,11 +783,10 @@ class SettledFlightTests(OfflineBackendTest):
 
 class EdgeCaseTests(OfflineBackendTest):
     def age(self, relative: str, seconds: int):
-        """Backdates a cache file in every backend's tree."""
-        for root in self.roots.values():
-            path = root / relative
-            stamp = path.stat().st_mtime - seconds
-            os.utime(path, (stamp, stamp))
+        """Backdates a cache file."""
+        path = self.root / relative
+        stamp = path.stat().st_mtime - seconds
+        os.utime(path, (stamp, stamp))
 
     def test_home_times_across_the_end_of_summer_time(self):
         # Berlin falls back at 01:00 UTC on 25 October 2026: 02:30 happens twice.
@@ -750,7 +801,7 @@ class EdgeCaseTests(OfflineBackendTest):
         night = self.trip(key, at("2026-10-24T22:00"))
         self.assertEqual(night.json["pickup"]["leaveHomeTime"], "02:30")
 
-    def test_half_minutes_round_to_even_like_python(self):
+    def test_half_minutes_round_to_even(self):
         self.feeds.flight(A, flight("FRA", "MUC", "2026-12-23T08:00", "2026-12-23T09:00"))
         self.assertEqual(self.trip(A, at("2026-12-23T06:00:30")).json["journey"]["nextEventMinutes"], 120)  # 119.5
         self.assertEqual(self.trip(A, at("2026-12-23T06:01:30")).json["journey"]["nextEventMinutes"], 118)  # 118.5
@@ -789,7 +840,9 @@ class EdgeCaseTests(OfflineBackendTest):
         self.feeds.route("LH1001", None)
         missed = self.trip(A, at("2026-12-23T08:21"))
         self.assertEqual(missed.files["cache/omarchy-flights/route-LH1001.json"], {})
+        self.assertIn("/v2/callsign/DLH1001", missed.requests)  # FlightStats' callsign is tried all the same
         self.assertEqual(missed.json["legs"][0]["aircraft"], {"callsign": "DLH1001", "hex": None})
+        self.assertNotIn("/v0/callsign/LH1001", self.trip(A, at("2026-12-23T08:22")).requests)
 
     def test_a_page_larger_than_the_limit_is_cut_off(self):
         padding = b"<!-- " + b"x" * 2_600_000 + b" -->"
@@ -803,16 +856,17 @@ class CommandLineTests(OfflineBackendTest):
     def test_rejects_missing_conflicting_and_empty_trips(self):
         for args in ([], ["--legs", A, "--lookup", A], ["--legs", "nonsense"], ["--legs", A, "--leave-lead-minutes", "x"]):
             with self.subTest(args=args):
-                run = self.run_backends(*args, now=at("2026-12-23T06:00"))
+                run = self.run_backend(*args, now=at("2026-12-23T06:00"))
                 self.assertEqual((run.code, run.json, run.files), (2, None, {}))
 
     def test_home_clock_defaults_to_the_system_zone(self):
         self.feeds.flight(A, flight("FRA", "MUC", "2026-12-23T08:00", "2026-12-23T09:00"))
         for zone, expected in (("", "America/New_York"), ("Mars/Base", "America/New_York"), ("Asia/Tokyo", "Asia/Tokyo")):
             with self.subTest(zone=zone):
-                run = self.run_backends("--legs", A, "--home-timezone", zone, now=at("2026-12-23T06:00"),
+                run = self.run_backend("--legs", A, "--home-timezone", zone, now=at("2026-12-23T06:00"),
                                         env={"TZ": "America/New_York"})
                 self.assertEqual(run.json["homeTimezone"], expected)
+                self.assertEqual(run.json["pickup"]["leaveEpochMs"], ms(at("2026-12-23T08:00")))  # an hour ahead
 
 
 if __name__ == "__main__":
