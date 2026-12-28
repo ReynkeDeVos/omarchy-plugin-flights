@@ -1,0 +1,317 @@
+{
+  "report": {
+    "errors": [],
+    "events": [
+      {
+        "body": "Now heading to Dubai · 18:20 at home",
+        "key": "LH2002@2026-12-23:departed",
+        "title": "LH2002 is airborne",
+        "urgency": "normal"
+      },
+      {
+        "body": "Current delay: about 50 minutes",
+        "key": "LH2002@2026-12-23:delay:1",
+        "title": "LH2002 is delayed",
+        "urgency": "critical"
+      },
+      {
+        "body": "Only about 40 minutes to transfer",
+        "key": "journey:tight-connection:2",
+        "title": "Tight connection in Dubai",
+        "urgency": "critical"
+      }
+    ],
+    "generatedAtMs": 1798028100000,
+    "homeTimezone": "Europe/Berlin",
+    "journey": {
+      "activeLegIndex": 1,
+      "connectionLegIndex": 2,
+      "connectionMinutes": 40,
+      "destination": "Tokyo",
+      "label": "En route to Dubai",
+      "nextEventKind": "arrival",
+      "nextEventMinutes": 305,
+      "stage": "en-route",
+      "tightConnection": true,
+      "via": "Dubai"
+    },
+    "legs": [
+      {
+        "aircraft": {
+          "callsign": "DLH1001",
+          "hex": null
+        },
+        "airline": "Test Air",
+        "alert": false,
+        "arrival": {
+          "baggage": "7",
+          "city": "Munich",
+          "code": "MUC",
+          "epochMs": 1798016700000,
+          "gate": null,
+          "homeTime": "10:05",
+          "scheduledEpochMs": 1798016400000,
+          "terminal": "3",
+          "time": "09:05"
+        },
+        "cancelled": false,
+        "code": "LH1001",
+        "delayMinutes": 5,
+        "departed": true,
+        "departure": {
+          "baggage": null,
+          "city": "Frankfurt",
+          "code": "FRA",
+          "epochMs": 1798013400000,
+          "gate": "A12",
+          "homeTime": "09:10",
+          "scheduledEpochMs": 1798012800000,
+          "terminal": "1",
+          "time": "08:10"
+        },
+        "description": "Delayed",
+        "early": false,
+        "earlyMinutes": 0,
+        "error": null,
+        "key": "LH1001@2026-12-23",
+        "landed": true,
+        "late": false,
+        "phase": "landed",
+        "progress": {
+          "etaEpochMs": 1798016700000,
+          "percent": 100.0,
+          "remainingMinutes": 0
+        },
+        "route": "FRA → MUC",
+        "url": "https://www.flightstats.com/v2/flight-tracker/LH/1001?year=2026&month=12&date=23"
+      },
+      {
+        "aircraft": {
+          "callsign": "DLH2002",
+          "hex": "3c4b2a"
+        },
+        "airline": "Test Air",
+        "alert": false,
+        "arrival": {
+          "baggage": null,
+          "city": "Dubai",
+          "code": "DXB",
+          "epochMs": 1798046400000,
+          "gate": null,
+          "homeTime": "18:20",
+          "scheduledEpochMs": 1798043400000,
+          "terminal": "3",
+          "time": "17:20"
+        },
+        "cancelled": false,
+        "code": "LH2002",
+        "delayMinutes": 50,
+        "departed": true,
+        "departure": {
+          "baggage": null,
+          "city": "Munich",
+          "code": "MUC",
+          "epochMs": 1798022400000,
+          "gate": "G7",
+          "homeTime": "11:40",
+          "scheduledEpochMs": 1798021800000,
+          "terminal": "1",
+          "time": "10:40"
+        },
+        "description": "Delayed",
+        "early": false,
+        "earlyMinutes": 0,
+        "error": null,
+        "key": "LH2002@2026-12-23",
+        "landed": false,
+        "late": true,
+        "phase": "airborne",
+        "progress": {
+          "etaEpochMs": 1798046400000,
+          "percent": 37.6,
+          "remainingMinutes": 305
+        },
+        "route": "MUC → DXB",
+        "url": "https://www.flightstats.com/v2/flight-tracker/LH/2002?year=2026&month=12&date=23"
+      },
+      {
+        "aircraft": {
+          "callsign": null,
+          "hex": null
+        },
+        "airline": "Test Air",
+        "alert": false,
+        "arrival": {
+          "baggage": null,
+          "city": "Bangkok",
+          "code": "BKK",
+          "epochMs": 1798070400000,
+          "gate": null,
+          "homeTime": "01:00",
+          "scheduledEpochMs": 1798070400000,
+          "terminal": "3",
+          "time": "00:00"
+        },
+        "cancelled": false,
+        "code": "EK3003",
+        "delayMinutes": 0,
+        "departed": false,
+        "departure": {
+          "baggage": null,
+          "city": "Dubai",
+          "code": "DXB",
+          "epochMs": 1798048800000,
+          "gate": null,
+          "homeTime": "19:00",
+          "scheduledEpochMs": 1798048800000,
+          "terminal": "1",
+          "time": "18:00"
+        },
+        "description": "On time",
+        "early": false,
+        "earlyMinutes": 0,
+        "error": null,
+        "key": "EK3003@2026-12-23",
+        "landed": false,
+        "late": false,
+        "phase": "scheduled",
+        "progress": {
+          "etaEpochMs": 1798070400000,
+          "percent": 0.0,
+          "remainingMinutes": 705
+        },
+        "route": "DXB → BKK",
+        "url": "https://www.flightstats.com/v2/flight-tracker/EK/3003?year=2026&month=12&date=23"
+      },
+      {
+        "aircraft": {
+          "callsign": null,
+          "hex": null
+        },
+        "airline": "Test Air",
+        "alert": false,
+        "arrival": {
+          "baggage": null,
+          "city": "Tokyo",
+          "code": "HND",
+          "epochMs": 1798099200000,
+          "gate": null,
+          "homeTime": "09:00",
+          "scheduledEpochMs": 1798099200000,
+          "terminal": "3",
+          "time": "08:00"
+        },
+        "cancelled": false,
+        "code": "TG4004",
+        "delayMinutes": 0,
+        "departed": false,
+        "departure": {
+          "baggage": null,
+          "city": "Bangkok",
+          "code": "BKK",
+          "epochMs": 1798077600000,
+          "gate": null,
+          "homeTime": "03:00",
+          "scheduledEpochMs": 1798077600000,
+          "terminal": null,
+          "time": "02:00"
+        },
+        "description": "On time",
+        "early": false,
+        "earlyMinutes": 0,
+        "error": null,
+        "key": "TG4004@2026-12-24",
+        "landed": false,
+        "late": false,
+        "phase": "scheduled",
+        "progress": {
+          "etaEpochMs": 1798099200000,
+          "percent": 0.0,
+          "remainingMinutes": 1185
+        },
+        "route": "BKK → HND",
+        "url": "https://www.flightstats.com/v2/flight-tracker/TG/4004?year=2026&month=12&date=24"
+      }
+    ],
+    "pickup": {
+      "airport": "HND",
+      "baggage": null,
+      "done": false,
+      "gate": null,
+      "landingEpochMs": 1798099200000,
+      "landingHomeTime": "09:00",
+      "leaveEpochMs": 1798095600000,
+      "leaveHomeTime": "Thu 08:00",
+      "leaveMinutes": 1125,
+      "terminal": "3"
+    }
+  },
+  "otherFiles": {
+    "cache/omarchy-flights/pin-LH2002.json": "DLH2002",
+    "cache/omarchy-flights/route-LH2002.json": {
+      "callsignIcao": "DLH2002",
+      "destination": {
+        "code": "DXB",
+        "lat": 25.2528,
+        "lon": 55.3644
+      },
+      "origin": {
+        "code": "MUC",
+        "lat": 48.3538,
+        "lon": 11.7861
+      }
+    },
+    "state/omarchy-flights/state.json": {
+      "fired": [
+        "LH2002@2026-12-23:delay:1",
+        "LH2002@2026-12-23:departed",
+        "journey:tight-connection:2"
+      ],
+      "snapshot": {
+        "leaveEpochMs": 1798095600000,
+        "leaveMinutes": 1125,
+        "legs": {
+          "EK3003@2026-12-23": {
+            "delay": 0,
+            "early": 0,
+            "gate": null,
+            "phase": "scheduled",
+            "remaining": 705
+          },
+          "LH1001@2026-12-23": {
+            "delay": 5,
+            "early": 0,
+            "gate": "A12",
+            "phase": "landed",
+            "remaining": 0
+          },
+          "LH2002@2026-12-23": {
+            "delay": 50,
+            "early": 0,
+            "gate": "G7",
+            "phase": "airborne",
+            "remaining": 305
+          },
+          "TG4004@2026-12-24": {
+            "delay": 0,
+            "early": 0,
+            "gate": null,
+            "phase": "scheduled",
+            "remaining": 1185
+          }
+        },
+        "stage": "en-route"
+      },
+      "trip": "LH1001@2026-12-23,LH2002@2026-12-23,EK3003@2026-12-23,TG4004@2026-12-24"
+    },
+    "state/omarchy-flights/state.lock": null
+  },
+  "requests": {
+    "/v2/flight-tracker/LH/2002?year=2026&month=12&date=23": 1,
+    "/v2/flight-tracker/LH/1001?year=2026&month=12&date=23": 1,
+    "/v2/flight-tracker/EK/3003?year=2026&month=12&date=23": 1,
+    "/v2/flight-tracker/TG/4004?year=2026&month=12&date=24": 1,
+    "/v0/callsign/LH2002": 1,
+    "/v2/callsign/DLH2002": 1
+  }
+}

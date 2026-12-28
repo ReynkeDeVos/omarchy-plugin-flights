@@ -11,4 +11,4 @@ install -m 755 target/release/flight-status bin/flight-status
 
 On another architecture, build it the same way and copy it into `~/.config/omarchy/plugins/reynkedevos.flights/bin/`. Before `omarchy plugin update`, put the shipped one back with `git -C ~/.config/omarchy/plugins/reynkedevos.flights checkout bin/flight-status`, then build and copy again.
 
-Checks: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked`. `python3 -B -m unittest discover -s tests` follows whole trips offline through both `bin/flight-status` and the last Python backend in `tests/reference` and expects the same output, files and requests.
+Checks: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked`. `python3 -B -m unittest discover -s tests` follows whole trips offline through `bin/flight-status`; `tests/expected_report.json` holds one complete report with its files and requests.
