@@ -256,7 +256,7 @@ fn journey_cache(spec: &LegSpec) -> std::path::PathBuf {
 
 /// One leg: fresh from FlightStats, else the last good record, else a placeholder.
 fn fetch_leg(spec: &LegSpec, context: &Context) -> Value {
-    let reason = match context.feeds.flightstats_flight(&journey::flight_url(spec)) {
+    let reason = match context.feeds.flightstats_flight(spec, context.now) {
         Ok(flight) => {
             let mut record =
                 journey::normalize_flightstats(spec, &flight, context.now, &context.zone);
