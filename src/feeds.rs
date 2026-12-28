@@ -155,27 +155,10 @@ impl Feeds {
             .find(MARKER)
             .ok_or("the dated flight record was not present")?;
         let page = json_prefix(&text[at + MARKER.len()..])?;
-        let mut flight = &page;
-        for key in ["props", "initialState", "flightTracker", "flight"] {
-            flight = match flight {
-                Value::Object(map) => map.get(key).ok_or_else(|| format!("'{key}'"))?,
-                Value::Array(_) => {
-                    return Err("list indices must be integers or slices, not str".to_owned());
-                }
-                Value::String(_) => {
-                    return Err("string indices must be integers, not 'str'".to_owned());
-                }
-                other => {
-                    return Err(format!(
-                        "'{}' object is not subscriptable",
-                        type_name(other)
-                    ));
-                }
-            };
-        }
-        if !flight.is_object() {
-            return Err("the dated flight record was empty".to_owned());
-        }
+        let flight = page
+            .pointer("/props/initialState/flightTracker/flight")
+            .filter(|flight| flight.is_object())
+            .ok_or("the dated flight record was empty")?;
         Ok(Some((flight.clone(), etag)))
     }
 
@@ -195,15 +178,10 @@ impl Feeds {
     }
 
     /// adsbdb's route for an IATA flight number, cached for a week (misses too).
-    fn route(&self, ident: &str) -> Option<Value> {
-        let key = ident.trim().to_uppercase();
-        let path = cache_path("route", &key);
-        // Routes cached before the destination's code was kept are fetched again.
+    fn route(&self, key: &str) -> Option<Value> {
+        let path = cache_path("route", key);
         if let Some(cached) = read_json(&path, Some(ROUTE_TTL)) {
-            let destination = field(&cached, "destination");
-            if !truthy(destination) || destination.get("code").is_some() {
-                return truthy(&cached).then_some(cached);
-            }
+            return truthy(&cached).then_some(cached);
         }
         let data = self.json(&format!("{ROUTES_URL}/callsign/{key}"))?;
         let route_data = field(field(&data, "response"), "flightroute");
@@ -227,10 +205,7 @@ impl Feeds {
 
     /// The first aircraft adsb.lol reports with a position for a callsign.
     fn live_by_callsign(&self, callsign: &str) -> Option<Value> {
-        let data = self.json(&format!(
-            "{ADSB_URL}/callsign/{}",
-            callsign.trim().to_uppercase()
-        ))?;
+        let data = self.json(&format!("{ADSB_URL}/callsign/{callsign}"))?;
         field(&data, "ac")
             .as_array()?
             .iter()
@@ -241,12 +216,11 @@ impl Feeds {
     /// The live aircraft and resolved route for an IATA flight number.
     pub fn find_aircraft(
         &self,
-        ident: &str,
+        key: &str,
         preferred_callsign: &str,
     ) -> (Option<Value>, Option<Value>) {
-        let key = ident.trim().to_uppercase();
-        let route = self.route(&key);
-        let pinned = read_json(&cache_path("pin", &key), Some(PIN_TTL)).filter(truthy);
+        let route = self.route(key);
+        let pinned = read_json(&cache_path("pin", key), Some(PIN_TTL)).filter(truthy);
         let mut candidates = vec![
             preferred_callsign.to_owned(),
             pinned.as_ref().map(str_or_empty).unwrap_or_default(),
@@ -270,35 +244,20 @@ impl Feeds {
         if let Some(found) = &aircraft {
             let live = str_or_empty(field(found, "flight")).trim().to_uppercase();
             if !live.is_empty() {
-                write_json(&cache_path("pin", &key), &json!(live));
+                write_json(&cache_path("pin", key), &json!(live));
             }
         }
         (aircraft, route)
     }
 }
 
-/// `json.JSONDecoder().raw_decode`: the first JSON value, whatever follows it.
+/// The first JSON value, whatever follows it.
 fn json_prefix(text: &str) -> Result<Value, String> {
-    if text.starts_with(char::is_whitespace) {
-        return Err("Expecting value: line 1 column 1 (char 0)".to_owned());
-    }
-    match serde_json::Deserializer::from_str(text)
-        .into_iter::<Value>()
+    serde_json::Deserializer::from_str(text)
+        .into_iter()
         .next()
-    {
-        Some(Ok(value)) => Ok(value),
-        Some(Err(error)) => Err(error.to_string()),
-        None => Err("Expecting value: line 1 column 1 (char 0)".to_owned()),
-    }
-}
-
-fn type_name(value: &Value) -> &'static str {
-    match value {
-        Value::Bool(_) => "bool",
-        Value::Number(number) if number.is_f64() => "float",
-        Value::Number(_) => "int",
-        _ => "NoneType",
-    }
+        .unwrap_or(Ok(Value::Null))
+        .map_err(|error| error.to_string())
 }
 
 pub fn haversine_nm(a_lat: f64, a_lon: f64, b_lat: f64, b_lon: f64) -> f64 {
@@ -388,10 +347,6 @@ mod tests {
         assert_eq!(
             json_prefix(r#"{"a": [1, 2.5]};window.x = {"b": 1};</script>"#),
             Ok(json!({"a": [1, 2.5]}))
-        );
-        assert!(
-            json_prefix(r#" {"a": 1}"#).is_err(),
-            "raw_decode does not skip whitespace"
         );
         assert!(json_prefix(r#"{"a": "#).is_err());
     }
