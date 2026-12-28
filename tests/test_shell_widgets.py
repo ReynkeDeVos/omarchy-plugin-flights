@@ -251,6 +251,7 @@ class Shell:
             "XDG_CACHE_HOME": str(folder / "cache"),
             "XDG_CONFIG_HOME": str(folder / "config-home"),
             "QT_QPA_PLATFORM": "offscreen",
+            "LANG": "C.UTF-8",  # otherwise Quickshell prints a locale warning into its IPC answers
             "TZ": "UTC",
             "FLIGHTS_PLUGIN_DIR": str(plugin),
             "FLIGHTS_WIDGETS": str(widgets),

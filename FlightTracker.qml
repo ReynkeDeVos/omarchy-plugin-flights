@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons  // from Qt 6.12 on, a bare Color is Qt's own type
 import qs.Ui
 
 Panel {
@@ -18,7 +19,7 @@ Panel {
   property bool configured: false
   property QtObject attachedFeed: null
   // The shell keeps only the theme's red; its green marks a flight running early.
-  property color green: Color.accent
+  property color green: Commons.Color.accent
 
   // One feed for every monitor: the host's service under the built-in bar. A
   // replacement bar keeps services from its widgets, so there each loads its own.
@@ -45,8 +46,8 @@ Panel {
   readonly property bool leaveSoon: !pickup.done && isFinite(leaveMinutes) && leaveMinutes <= 15 && leaveMinutes > -90
   readonly property bool transferring: journey.stage === "connection" && activeLeg && activeLeg.phase === "scheduled"
   readonly property string homeTimezone: feed ? feed.homeTimezone : ""
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.5)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property string iconFontFamily: "Font Awesome 7 Free Solid"
@@ -132,10 +133,10 @@ Panel {
 
   function iconColor() {
     if (hasAlert || (activeLeg && activeLeg.phase === "cancelled")) return root.urgent
-    if (journey.stage === "complete") return Color.accent
+    if (journey.stage === "complete") return Commons.Color.accent
     if (leaveSoon || activeLate) return root.urgent
     if (activeEarly) return root.green
-    if (approaching || boardingAttention || departureAttention) return Color.accent
+    if (approaching || boardingAttention || departureAttention) return Commons.Color.accent
     return root.foreground
   }
 
@@ -277,17 +278,17 @@ Panel {
 
   FileView {
     id: themeColors
-    path: Color.currentThemePath + "/colors.toml"
+    path: Commons.Color.currentThemePath + "/colors.toml"
     printErrors: false
     onLoaded: {
       var match = text().match(/^\s*(?:green|color2)\s*=\s*["']?(#[0-9A-Fa-f]{6})/m)
-      root.green = match ? match[1] : Color.accent
+      root.green = match ? match[1] : Commons.Color.accent
     }
   }
 
   // Theme switches reach the shell over IPC once the new colors.toml is in place.
   Connections {
-    target: Color
+    target: Commons.Color
     function onBackgroundChanged() { themeColors.reload() }
     function onAccentChanged() { themeColors.reload() }
   }
@@ -512,7 +513,7 @@ Panel {
                   width: parent.width * root.progressPercent() / 100
                   height: parent.height
                   radius: parent.radius
-                  color: Style.selectedStateColor(root.foreground, Color.accent)
+                  color: Style.selectedStateColor(root.foreground, Commons.Color.accent)
                   // Newer shells scale motion and honour reduce-motion through Style.duration.
                   Behavior on width { NumberAnimation { duration: typeof Style.duration === "function" ? Style.duration(420) : 420; easing.type: Easing.OutCubic } }
                 }
