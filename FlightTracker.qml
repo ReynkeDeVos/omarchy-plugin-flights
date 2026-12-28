@@ -43,6 +43,8 @@ Panel {
   readonly property bool setupShown: editingTrip || needsSetup
   readonly property var pickup: report && report.pickup ? report.pickup : ({})
   readonly property real leaveMinutes: pickup.leaveEpochMs && feed ? Math.round((pickup.leaveEpochMs - feed.now) / 60000) : NaN
+  // Missing while a flight has no times yet; Number(null) would read as "now".
+  readonly property real nextEventMinutes: typeof journey.nextEventMinutes === "number" ? journey.nextEventMinutes : NaN
   readonly property bool leaveSoon: !pickup.done && isFinite(leaveMinutes) && leaveMinutes <= 15 && leaveMinutes > -90
   readonly property bool transferring: journey.stage === "connection" && activeLeg && activeLeg.phase === "scheduled"
   readonly property string homeTimezone: feed ? feed.homeTimezone : ""
@@ -143,8 +145,7 @@ Panel {
   function countdownValue() {
     if (journey.stage === "complete") return "Arrived"
     if (journey.stage === "disrupted") return "Cancelled"
-    var minutes = Number(journey.nextEventMinutes)
-    return isFinite(minutes) && minutes >= 0 ? formatDuration(minutes) : "—"
+    return isFinite(nextEventMinutes) ? formatDuration(nextEventMinutes) : "—"
   }
 
   function countdownLabel() {
@@ -230,11 +231,10 @@ Panel {
     if (needsSetup) return "Add the flights to follow"
     if (!activeLeg) return loading ? "Updating flight…" : "Flight status unavailable"
     var lines = [activeLeg.code + " · " + phaseLabel(activeLeg)]
-    var minutes = Number(journey.nextEventMinutes)
-    if (isFinite(minutes) && minutes >= 0) {
+    if (isFinite(nextEventMinutes)) {
       var action = journey.nextEventKind === "departure" ? "Departs" : "Lands"
       var airport = eventAirport()
-      lines.push(action + " in " + formatDuration(minutes) + " · " + String(airport && airport.homeTime || "—") + " your time")
+      lines.push(action + " in " + formatDuration(nextEventMinutes) + " · " + String(airport && airport.homeTime || "—") + " your time")
     }
     if (pickup.leaveHomeTime && !pickup.done) lines.push(leaveText() + " · " + leaveCountdown())
     lines.push("Left: details · Middle: map · Right: refresh")

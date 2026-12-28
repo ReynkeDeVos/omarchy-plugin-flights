@@ -67,6 +67,12 @@ ColumnLayout {
     return String(leg.key || "").split("@")[1] || ""
   }
 
+  // FlightStats has no times for a flight more than a few days ahead; the dates have to do then.
+  function leavesBefore(a, b) {
+    var first = a.departure && a.departure.epochMs, second = b.departure && b.departure.epochMs
+    return first && second ? first < second : legDate(a) < legDate(b)
+  }
+
   function shiftDate(days) {
     var date = parseIso(dateField.text) || new Date()
     date.setDate(date.getDate() + days)
@@ -111,10 +117,11 @@ ColumnLayout {
     } else if (hasLeg(leg.key)) {
       error = leg.code + " on " + dayLabel(pendingDate) + " is already on the list."
     } else {
-      // Kept in departure order, so flights can be added in any order.
-      legs = legs.concat([leg]).sort(function(a, b) {
-        return Number(a.departure && a.departure.epochMs || 0) - Number(b.departure && b.departure.epochMs || 0)
-      })
+      // Kept in departure order, so flights can be added in any order. Not with sort():
+      // Qt's shuffles equal items, and flights of one day are equal until they have times.
+      var at = legs.length
+      while (at > 0 && leavesBefore(leg, legs[at - 1])) at--
+      legs = legs.slice(0, at).concat([leg], legs.slice(at))
       flightField.text = ""
     }
     flightField.forceActiveFocus()

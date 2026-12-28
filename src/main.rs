@@ -87,7 +87,18 @@ fn main() -> ExitCode {
     };
     if let Some(lookup) = &options.lookup {
         let leg = match parse_leg_specs(lookup).first() {
-            Some(spec) => fetch_leg(spec, &context),
+            Some(spec) => {
+                let leg = fetch_leg(spec, &context);
+                // An empty page means "no such flight" only for days FlightStats already has.
+                if field(field(&leg, "departure"), "epochMs").is_null()
+                    && journey::is_published(spec, context.now)
+                {
+                    let error = field(&leg, "error").as_str();
+                    journey::fallback_record(spec, error.unwrap_or("no such flight on that day"))
+                } else {
+                    leg
+                }
+            }
             None => {
                 json!({"phase": "unknown", "error": "Use a flight number and date like LH400@2026-12-23"})
             }
