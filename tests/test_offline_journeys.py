@@ -530,7 +530,9 @@ class LookupTests(OfflineBackendTest):
         self.assertEqual(found.code, 0)
         self.assertEqual((found.json["key"], found.json["route"], found.json["phase"]), (B, "MUC → DXB", "scheduled"))
         self.assertEqual(found.json["departure"]["homeTime"], "11:30")
-        self.assertEqual(list(found.files), ["cache/omarchy-flights/journey-LH2002-2026-12-23.json"])
+        self.assertEqual(list(found.files), [
+            "cache/omarchy-flights/journey-LH2002-2026-12-23.json", "cache/omarchy-flights/page-LH2002-2026-12-23.json",
+        ])
 
     def test_lookup_leaves_a_running_trip_alone(self):
         self.feeds.flight(A, flight("FRA", "MUC", "2026-12-23T08:00", "2026-12-23T09:00"))
@@ -600,6 +602,87 @@ class FeedFailureTests(OfflineBackendTest):
             page(flight("FRA", "MUC", "2026-12-23T08:00", "2026-12-23T09:00"), tail='; window.x = {"a": 1};</script>'),
         )
         self.assertEqual(self.trip(A, at("2026-12-23T06:00")).json["legs"][0]["route"], "FRA → MUC")
+
+
+class SettledFlightTests(OfflineBackendTest):
+    """FlightStats is only asked while it can have something new to say."""
+
+    def landed(self, **extra) -> dict:
+        return flight("FRA", "MUC", "2026-12-23T08:00", "2026-12-23T09:00", departed=True, landed=True, **extra)
+
+    def test_a_finished_flight_is_asked_for_until_its_record_has_settled(self):
+        self.feeds.flight(A, self.landed())
+        self.trip(A, at("2026-12-23T09:10"))
+        self.feeds.flight(A, self.landed(baggage="7"))
+        belt = self.trip(A, at("2026-12-23T11:59"))
+        self.assertEqual((belt.json["pickup"]["baggage"], sum(belt.requests.values())), ("7", 1))
+        settled = self.trip(A, at("2026-12-23T12:00"))
+        self.assertEqual(sum(settled.requests.values()), 1)
+
+        self.feeds.flight(A, {})  # what FlightStats sends from the fourth day on
+        for now in ("2026-12-23T12:01", "2026-12-30T12:00"):
+            later = self.trip(A, at(now))
+            self.assertEqual(later.requests, Counter())
+            for part in ("journey", "pickup", "legs", "errors"):
+                self.assertEqual(typed(later.json[part]), typed(
+                    settled.json[part] if part != "pickup"
+                    else {**settled.json[part], "leaveMinutes": later.json[part]["leaveMinutes"],
+                          "leaveHomeTime": later.json[part]["leaveHomeTime"]}
+                ))
+
+    def test_a_finished_flight_outlives_its_page(self):
+        # Last seen right after landing, then the computer was off until the page had gone.
+        self.feeds.flight(A, self.landed())
+        self.trip(A, at("2026-12-23T09:10"))
+        self.feeds.flight(A, {})
+        back = self.trip(A, at("2026-12-29T09:00"))
+        self.assertEqual((back.json["journey"]["label"], sum(back.requests.values())), ("Arrived in Munich", 1))
+        self.assertEqual(self.trip(A, at("2026-12-29T09:01")).requests, Counter())
+
+    def test_a_cancelled_flight_can_come_back_until_it_would_have_landed(self):
+        self.feeds.flight(A, flight("FRA", "MUC", "2026-12-23T08:00", "2026-12-23T09:00", cancelled=True))
+        self.trip(A, at("2026-12-23T07:00"))
+        self.feeds.flight(A, flight("FRA", "MUC", "2026-12-23T08:00", "2026-12-23T09:00"))
+        self.assertEqual(self.trip(A, at("2026-12-23T07:01")).json["journey"]["stage"], "starting")
+
+    def test_a_diverted_flight_stays_under_watch(self):
+        record = self.landed()
+        record["status"]["diverted"] = True
+        self.feeds.flight(A, record)
+        self.trip(A, at("2026-12-23T13:00"))
+        self.assertEqual(sum(self.trip(A, at("2026-12-23T13:01")).requests.values()), 1)
+
+    def test_a_flight_far_ahead_is_asked_for_once_an_hour(self):
+        self.feeds.flight(A, {})
+        first = self.trip(A, at("2026-12-19T06:00"))
+        again = self.trip(A, at("2026-12-19T06:59"))
+        self.assertEqual((sum(first.requests.values()), again.requests), (1, Counter()))
+        self.assertEqual(typed(again.json["legs"]), typed(first.json["legs"]))
+        self.assertEqual(sum(self.trip(A, at("2026-12-19T07:00")).requests.values()), 1)
+        # From three days ahead the flight can appear any minute.
+        self.trip(A, at("2026-12-20T00:00"))
+        self.feeds.flight(A, flight("FRA", "MUC", "2026-12-23T08:00", "2026-12-23T09:00"))
+        self.assertEqual(self.trip(A, at("2026-12-20T00:01")).json["legs"][0]["route"], "FRA → MUC")
+
+    def test_a_clock_that_ran_ahead_does_not_settle_a_flight(self):
+        self.feeds.flight(A, self.landed())
+        self.trip(A, at("2026-12-23T20:00"))
+        self.assertEqual(sum(self.trip(A, at("2026-12-23T09:30")).requests.values()), 1)
+
+    def test_a_flight_never_seen_landing_is_not_kept(self):
+        self.feeds.flight(A, flight(
+            "FRA", "MUC", "2026-12-23T08:00", "2026-12-23T09:00", departed=True, callsign="DLH1001",
+        ))
+        self.trip(A, at("2026-12-23T08:20"))
+        self.feeds.flight(A, {})
+        gone = self.trip(A, at("2026-12-29T09:00"))
+        self.assertEqual((gone.json["legs"][0]["route"], list(gone.requests)), ("— → —", [flightstats_path(A)]))
+
+    def test_a_flight_withdrawn_before_it_leaves_is_not_kept(self):
+        self.feeds.flight(A, flight("FRA", "MUC", "2026-12-23T08:00", "2026-12-23T09:00"))
+        self.trip(A, at("2026-12-22T06:00"))
+        self.feeds.flight(A, {})
+        self.assertEqual(self.trip(A, at("2026-12-22T06:01")).json["legs"][0]["route"], "— → —")
 
 
 class EdgeCaseTests(OfflineBackendTest):

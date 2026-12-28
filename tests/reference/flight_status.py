@@ -33,6 +33,9 @@ APPROACH_NM = 100
 PROJECTION_HORIZON_MINUTES = 120
 MOVING_KNOTS = 100
 PICKUP_SHIFT_MINUTES = 10
+SETTLING_MINUTES = 180
+PUBLISHED_DAYS = 3
+UNPUBLISHED_RECHECK_MINUTES = 60
 
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "omarchy-flights"
 STATE_PATH = STATE_DIR / "state.json"
@@ -108,6 +111,43 @@ def flight_url(spec: dict[str, str]) -> str:
     airline = carrier.group(0) if carrier else spec["code"][:2]
     number = spec["code"][len(airline) :]
     return f"https://www.flightstats.com/v2/flight-tracker/{airline}/{number}?{query}"
+
+
+def is_final(flight: dict[str, Any], now: dt.datetime) -> bool:
+    note = flight.get("flightNote") or {}
+    landed = note.get("landed") or flight.get("isLanded")
+    diverted = (flight.get("status") or {}).get("diverted")
+    schedule = flight.get("schedule") or {}
+    end = parse_time(schedule.get("estimatedActualArrivalUTC")) or parse_time(schedule.get("scheduledArrivalUTC"))
+    finished = bool((landed and not diverted) or note.get("canceled"))
+    return finished and end is not None and now - end >= dt.timedelta(minutes=SETTLING_MINUTES)
+
+
+def is_settled(spec: dict[str, str], flight: dict[str, Any], fetched: dt.datetime, now: dt.datetime) -> bool:
+    if flight:
+        return fetched <= now and is_final(flight, fetched)
+    fresh = dt.timedelta(0) <= now - fetched < dt.timedelta(minutes=UNPUBLISHED_RECHECK_MINUTES)
+    return abs((dt.date.fromisoformat(spec["date"]) - now.date()).days) > PUBLISHED_DAYS and fresh
+
+
+def fetch_flight(spec: dict[str, str], now: dt.datetime) -> dict[str, Any]:
+    """The flight record, from the last answer when a new one would say the same."""
+    path = adsb.cache_path("page", f"{spec['code']}-{spec['date']}")
+    page = adsb.read_json(path) or {}
+    known = page.get("flight")
+    if known is not None:
+        fetched = dt.datetime.fromtimestamp(page["fetchedMs"] / 1000, dt.timezone.utc)
+        if is_settled(spec, known, fetched, now):
+            return known
+    flight = fetch_page(spec)
+    if not flight and known and is_final(known, now):
+        flight = known
+    track = (flight.get("positional") or {}).get("flexTrack")
+    if track and "positions" in track:
+        latest = newest_position(track)
+        track["positions"] = [latest] if latest else []
+    adsb.write_json(path, {"fetchedMs": epoch_ms(now), "flight": flight})
+    return flight
 
 
 def fetch_page(spec: dict[str, str]) -> dict[str, Any]:
@@ -366,7 +406,7 @@ def fallback_record(spec: dict[str, str], reason: str) -> dict[str, Any]:
 
 def fetch_leg(spec: dict[str, str], now: dt.datetime, zone: ZoneInfo) -> dict[str, Any]:
     try:
-        record = normalize_flightstats(spec, fetch_page(spec), now, zone)
+        record = normalize_flightstats(spec, fetch_flight(spec, now), now, zone)
         record = enrich_with_adsb(record, now)
         adsb.write_json(journey_cache(spec), record)
         return record

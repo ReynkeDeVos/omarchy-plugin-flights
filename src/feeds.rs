@@ -12,11 +12,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
+use jiff::Timestamp;
 use serde_json::{Value, json};
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig};
 
-use crate::journey::{field, str_or_empty, truthy};
+use crate::journey::{
+    LegSpec, epoch_ms, field, flight_url, from_epoch_ms, is_final, is_settled, newest_position,
+    str_or_empty, truthy,
+};
 
 const MARKER: &str = "__NEXT_DATA__ = ";
 const PAGE_LIMIT: u64 = 2_500_000;
@@ -88,8 +92,37 @@ impl Feeds {
         Ok(response)
     }
 
-    /// The FlightStats flight record embedded in a dated flight page.
-    pub fn flightstats_flight(&self, url: &str) -> Result<Value, String> {
+    /// FlightStats' record of a dated flight, from the last answer when a new one would say the same.
+    pub fn flightstats_flight(&self, spec: &LegSpec, now: Timestamp) -> Result<Value, String> {
+        let path = cache_path("page", &format!("{}-{}", spec.code, spec.date));
+        let page = read_json(&path, None).unwrap_or_default();
+        let known = field(&page, "flight");
+        if from_epoch_ms(field(&page, "fetchedMs"))
+            .is_some_and(|fetched| is_settled(spec, known, fetched, now))
+        {
+            return Ok(known.clone());
+        }
+        let mut flight = self.flightstats_page(&flight_url(spec))?;
+        // A few days after the flight its page is empty; what it said about a finished one still holds.
+        if !truthy(&flight) && is_final(known, now) {
+            flight = known.clone();
+        }
+        // Of the track, which makes up nearly all of a record, only the newest point counts.
+        if let Some(track) = flight.pointer_mut("/positional/flexTrack") {
+            let newest: Vec<Value> = newest_position(track).cloned().into_iter().collect();
+            if track.get("positions").is_some() {
+                track["positions"] = Value::Array(newest);
+            }
+        }
+        write_json(
+            &path,
+            &json!({"fetchedMs": epoch_ms(now), "flight": flight}),
+        );
+        Ok(flight)
+    }
+
+    /// The flight record embedded in a dated flight page.
+    fn flightstats_page(&self, url: &str) -> Result<Value, String> {
         let mut response = self.get(url, PAGE_AGENT, PAGE_TIMEOUT, false)?;
         let mut raw = Vec::new();
         response

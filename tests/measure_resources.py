@@ -193,7 +193,7 @@ def shell_activity(plugin: Path, stand_in: Feeds, widgets: int) -> dict:
             own_before, helpers_before = cpu_ms(shell.process.pid)
             time.sleep(WINDOW)
             own_after, helpers_after = cpu_ms(shell.process.pid)
-            runs = sum(1 for path in stand_in.requests if path.startswith("/v2/flight-tracker/LH/1001"))
+            runs = sum(1 for path in stand_in.requests if path.startswith("/v2/flight-tracker/EK/3003"))
             with_trip = settled_pss(shell)
         finally:
             shell.stop()

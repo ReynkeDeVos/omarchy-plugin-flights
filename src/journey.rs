@@ -28,6 +28,11 @@ const APPROACH_NM: f64 = 100.0;
 const PROJECTION_HORIZON_MINUTES: f64 = 120.0;
 const MOVING_KNOTS: f64 = 100.0;
 const PICKUP_SHIFT_MINUTES: f64 = 10.0;
+/// Actual times and the baggage belt can still change for a while after the landing.
+const SETTLING_MINUTES: f64 = 180.0;
+/// FlightStats has a flight from two days before its date to three days after it.
+const PUBLISHED_DAYS: i32 = 3;
+const UNPUBLISHED_RECHECK_MINUTES: f64 = 60.0;
 const AIRBORNE: [&str; 3] = ["airborne", "arriving", "final-approach"];
 const BEFORE_DEPARTURE: [&str; 4] = [
     "scheduled",
@@ -395,7 +400,7 @@ impl Situation {
 }
 
 /// The track point with the latest date; the first one wins a tie, as in Python's `max`.
-fn newest_position(track: &Value) -> Option<&Value> {
+pub fn newest_position(track: &Value) -> Option<&Value> {
     let positions = field(track, "positions").as_array()?;
     positions
         .iter()
@@ -408,6 +413,32 @@ fn newest_position(track: &Value) -> Option<&Value> {
             }
         })
         .map(|(item, _)| item)
+}
+
+/// Whether the flight landed or was cancelled, and was due in long enough ago for its record
+/// to stay as it is.
+pub fn is_final(flight: &Value, now: Timestamp) -> bool {
+    let note = field(flight, "flightNote");
+    let landed = truthy(field(note, "landed")) || truthy(field(flight, "isLanded"));
+    // A diverted flight may still go on to its destination.
+    let diverted = truthy(field(field(flight, "status"), "diverted"));
+    let schedule = field(flight, "schedule");
+    let end = parse_time(field(schedule, "estimatedActualArrivalUTC"))
+        .or_else(|| parse_time(field(schedule, "scheduledArrivalUTC")));
+    (landed && !diverted || truthy(field(note, "canceled")))
+        && end.is_some_and(|end| minutes_between(end, now) >= SETTLING_MINUTES)
+}
+
+/// Whether asking FlightStats again would bring nothing new, given its answer from `fetched`:
+/// the flight is over, or its date is too far off for FlightStats to have it.
+pub fn is_settled(spec: &LegSpec, flight: &Value, fetched: Timestamp, now: Timestamp) -> bool {
+    if flight.as_object().is_none_or(|record| !record.is_empty()) {
+        // An answer from the future came while the clock was wrong.
+        return fetched <= now && is_final(flight, fetched);
+    }
+    let days_off = (spec.date - now.to_zoned(TimeZone::UTC).date()).get_days();
+    days_off.abs() > PUBLISHED_DAYS
+        && (0.0..UNPUBLISHED_RECHECK_MINUTES).contains(&minutes_between(fetched, now))
 }
 
 fn airport_payload(
