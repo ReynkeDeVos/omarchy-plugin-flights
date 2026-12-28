@@ -139,21 +139,28 @@ def fetch_flight(spec: dict[str, str], now: dt.datetime) -> dict[str, Any]:
         fetched = dt.datetime.fromtimestamp(page["fetchedMs"] / 1000, dt.timezone.utc)
         if is_settled(spec, known, fetched, now):
             return known
-    flight = fetch_page(spec)
+    etag = page.get("etag") if known is not None else None
+    flight, etag = fetch_page(spec, etag) or (known, etag)
     if not flight and known and is_final(known, now):
         flight = known
     track = (flight.get("positional") or {}).get("flexTrack")
     if track and "positions" in track:
         latest = newest_position(track)
         track["positions"] = [latest] if latest else []
-    adsb.write_json(path, {"fetchedMs": epoch_ms(now), "flight": flight})
+    adsb.write_json(path, {"fetchedMs": epoch_ms(now), "etag": etag, "flight": flight})
     return flight
 
 
-def fetch_page(spec: dict[str, str]) -> dict[str, Any]:
-    request = urllib.request.Request(flight_url(spec), headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=18) as response:
-        raw = response.read(2_500_000).decode("utf-8", errors="replace")
+def fetch_page(spec: dict[str, str], etag: str | None) -> tuple[dict[str, Any], str | None] | None:
+    headers = {"User-Agent": USER_AGENT, **({"If-None-Match": etag} if etag else {})}
+    try:
+        with urllib.request.urlopen(urllib.request.Request(flight_url(spec), headers=headers), timeout=18) as response:
+            raw = response.read(2_500_000).decode("utf-8", errors="replace")
+            etag = response.headers.get("ETag")
+    except urllib.error.HTTPError as error:
+        if etag and error.code == 304:
+            return None
+        raise
     marker_at = raw.find(MARKER)
     if marker_at < 0:
         raise ValueError("the dated flight record was not present")
@@ -161,7 +168,7 @@ def fetch_page(spec: dict[str, str]) -> dict[str, Any]:
     flight = page["props"]["initialState"]["flightTracker"]["flight"]
     if not isinstance(flight, dict):
         raise ValueError("the dated flight record was empty")
-    return flight
+    return flight, etag
 
 
 def newest_position(track: dict[str, Any]) -> dict[str, Any] | None:
