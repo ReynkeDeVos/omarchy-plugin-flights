@@ -62,15 +62,15 @@ impl Feeds {
         url: &str,
         agent: &str,
         timeout: Duration,
-        accept_json: bool,
+        header: Option<(&str, &str)>,
     ) -> Result<ureq::http::Response<ureq::Body>, String> {
         let url = match &self.origin {
             Some(origin) => format!("{origin}/{}", url.splitn(4, '/').nth(3).unwrap_or_default()),
             None => url.to_owned(),
         };
         let mut request = self.agent.get(&url).header("User-Agent", agent);
-        if accept_json {
-            request = request.header("Accept", "application/json");
+        if let Some((name, value)) = header {
+            request = request.header(name, value);
         }
         let response = request
             .config()
@@ -82,7 +82,7 @@ impl Feeds {
                 other => format!("<urlopen error {other}>"),
             })?;
         let status = response.status();
-        if !status.is_success() {
+        if !status.is_success() && status.as_u16() != 304 {
             return Err(format!(
                 "HTTP Error {}: {}",
                 status.as_u16(),
@@ -102,7 +102,12 @@ impl Feeds {
         {
             return Ok(known.clone());
         }
-        let mut flight = self.flightstats_page(&flight_url(spec))?;
+        // FlightStats answers an unchanged page with an empty 304.
+        let etag = field(&page, "etag").as_str().filter(|_| known.is_object());
+        let (mut flight, etag) = match self.flightstats_page(&flight_url(spec), etag)? {
+            Some(changed) => changed,
+            None => (known.clone(), etag.map(str::to_owned)),
+        };
         // A few days after the flight its page is empty; what it said about a finished one still holds.
         if !truthy(&flight) && is_final(known, now) {
             flight = known.clone();
@@ -116,14 +121,28 @@ impl Feeds {
         }
         write_json(
             &path,
-            &json!({"fetchedMs": epoch_ms(now), "flight": flight}),
+            &json!({"fetchedMs": epoch_ms(now), "etag": etag, "flight": flight}),
         );
         Ok(flight)
     }
 
-    /// The flight record embedded in a dated flight page.
-    fn flightstats_page(&self, url: &str) -> Result<Value, String> {
-        let mut response = self.get(url, PAGE_AGENT, PAGE_TIMEOUT, false)?;
+    /// The flight record embedded in a dated flight page and the page's ETag, or nothing
+    /// while the page is still the one `etag` names.
+    fn flightstats_page(
+        &self,
+        url: &str,
+        etag: Option<&str>,
+    ) -> Result<Option<(Value, Option<String>)>, String> {
+        let known = etag.map(|etag| ("If-None-Match", etag));
+        let mut response = self.get(url, PAGE_AGENT, PAGE_TIMEOUT, known)?;
+        if etag.is_some() && response.status().as_u16() == 304 {
+            return Ok(None);
+        }
+        let etag = response
+            .headers()
+            .get("ETag")
+            .and_then(|etag| etag.to_str().ok())
+            .map(str::to_owned);
         let mut raw = Vec::new();
         response
             .body_mut()
@@ -157,12 +176,19 @@ impl Feeds {
         if !flight.is_object() {
             return Err("the dated flight record was empty".to_owned());
         }
-        Ok(flight.clone())
+        Ok(Some((flight.clone(), etag)))
     }
 
     /// A JSON answer from adsb.lol or adsbdb, or nothing on any failure.
     fn json(&self, url: &str) -> Option<Value> {
-        let mut response = self.get(url, ADSB_AGENT, ADSB_TIMEOUT, true).ok()?;
+        let mut response = self
+            .get(
+                url,
+                ADSB_AGENT,
+                ADSB_TIMEOUT,
+                Some(("Accept", "application/json")),
+            )
+            .ok()?;
         let mut raw = Vec::new();
         response.body_mut().as_reader().read_to_end(&mut raw).ok()?;
         serde_json::from_slice(&raw).ok()

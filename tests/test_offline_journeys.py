@@ -5,6 +5,7 @@ adsbdb, and throwaway XDG directories, so nothing touches the real trip.
 """
 
 import datetime as dt
+import hashlib
 import http.server
 import json
 import os
@@ -147,13 +148,23 @@ class Feeds:
     def __init__(self):
         self.routes: dict[str, tuple[int, bytes]] = {}
         self.requests: list[str] = []
+        self.unchanged = 0  # answers without a body
         feeds = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 feeds.requests.append(self.path)
                 status, body = feeds.routes.get(self.path, (404, b'{"error":"not found"}'))
+                etag = f'"{hashlib.sha1(body).hexdigest()}"'
+                if status == 200 and self.headers.get("If-None-Match") == etag:
+                    feeds.unchanged += 1
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.end_headers()
+                    return
                 self.send_response(status)
+                if status == 200:
+                    self.send_header("ETag", etag)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -668,6 +679,26 @@ class SettledFlightTests(OfflineBackendTest):
         self.feeds.flight(A, self.landed())
         self.trip(A, at("2026-12-23T20:00"))
         self.assertEqual(sum(self.trip(A, at("2026-12-23T09:30")).requests.values()), 1)
+
+    def test_an_unchanged_page_is_not_sent_again(self):
+        in_the_air = flight(
+            "FRA", "MUC", "2026-12-23T08:00", "2026-12-23T09:00", departed=True, callsign="DLH1001", altitude=24000,
+        )
+        self.feeds.flight(A, in_the_air)
+        self.trip(A, at("2026-12-23T08:20"))
+        self.assertEqual(self.feeds.unchanged, 0)
+        reused = self.trip(A, at("2026-12-23T08:50"))
+        self.assertEqual(self.feeds.unchanged, len(self.roots))
+        for root in self.roots.values():
+            (root / "cache" / "omarchy-flights" / "page-LH1001-2026-12-23.json").unlink()
+        downloaded = self.trip(A, at("2026-12-23T08:50"))
+        self.assertEqual(self.feeds.unchanged, len(self.roots))
+        self.assertEqual(typed(reused.json["legs"]), typed(downloaded.json["legs"]))
+        self.assertEqual(typed(reused.files), typed(downloaded.files))
+
+        self.feeds.flight(A, {**in_the_air, "flightNote": {"hasDepartedGate": True, "landed": True}})
+        self.assertEqual(self.trip(A, at("2026-12-23T08:51")).json["legs"][0]["phase"], "landed")
+        self.assertEqual(self.feeds.unchanged, len(self.roots))
 
     def test_a_flight_never_seen_landing_is_not_kept(self):
         self.feeds.flight(A, flight(
